@@ -16,3 +16,10 @@ function findAllCategories(): array
         'listingCount' => (int) $row['listing_count'],
     ], db()->query($sql)->fetchAll());
 }
+
+function categoryExists(int $id): bool
+{
+    $stmt = db()->prepare('SELECT 1 FROM categories WHERE id = :id');
+    $stmt->execute(['id' => $id]);
+    return (bool) $stmt->fetchColumn();
+}

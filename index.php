@@ -15,12 +15,14 @@ require __DIR__ . '/services/category_service.php';
 require __DIR__ . '/services/user_service.php';
 require __DIR__ . '/services/bid_service.php';
 require __DIR__ . '/services/order_service.php';
+require __DIR__ . '/services/upload_service.php';
 require __DIR__ . '/api/listings.php';
 require __DIR__ . '/api/categories.php';
 require __DIR__ . '/api/auth.php';
 require __DIR__ . '/api/bids.php';
 require __DIR__ . '/api/orders.php';
 require __DIR__ . '/api/watchlist.php';
+require __DIR__ . '/api/uploads.php';
 
 // A broken business rule (ApiException) → its message and status code.
 // Any other error (e.g. database down) → log the details, send a generic 500.
@@ -41,21 +43,29 @@ startSession();
 // (\d+) captures a number from the URL and passes it to the handler.
 // ---------------------------------------------------------------------
 $routes = [
-    ['GET',  '#^/api/health$#',          fn() => sendJson(['status' => 'ok'])],
-    ['GET',  '#^/api/categories$#',      'listCategories'],
-    ['GET',  '#^/api/listings$#',        'listListings'],
-    ['GET',  '#^/api/listings/(\d+)$#',  'getListing'],
-    ['POST', '#^/api/listings/(\d+)/bids$#', 'createBid'],
-    ['POST',   '#^/api/listings/(\d+)/watch$#', 'watchListing'],
-    ['DELETE', '#^/api/listings/(\d+)/watch$#', 'unwatchListing'],
+    ['GET',    '#^/api/health$#',                 fn() => sendJson(['status' => 'ok'])],
+    ['GET',    '#^/api/categories$#',             'listCategories'],
 
-    ['POST', '#^/api/orders$#',          'createOrderEndpoint'],
-    ['GET',  '#^/api/orders/(\d+)$#',   'getOrder'],
+    ['GET',    '#^/api/listings$#',               'listListings'],
+    ['POST',   '#^/api/listings$#',               'createListingEndpoint'],
+    ['GET',    '#^/api/listings/(\d+)$#',         'getListing'],
+    ['PUT',    '#^/api/listings/(\d+)$#',         'updateListingEndpoint'],
+    ['DELETE', '#^/api/listings/(\d+)$#',         'deleteListingEndpoint'],
+    ['POST',   '#^/api/listings/(\d+)/bids$#',    'createBid'],
+    ['POST',   '#^/api/listings/(\d+)/watch$#',   'watchListing'],
+    ['DELETE', '#^/api/listings/(\d+)/watch$#',   'unwatchListing'],
 
-    ['POST', '#^/api/auth/register$#',   'register'],
-    ['POST', '#^/api/auth/login$#',      'login'],
-    ['POST', '#^/api/auth/logout$#',     'logout'],
-    ['GET',  '#^/api/auth/me$#',         'me'],
+    ['POST',   '#^/api/uploads$#',                'uploadImage'],
+    // only names like 3f9a…c1.jpg (32 hex characters) – no "../" possible
+    ['GET',    '#^/api/uploads/([a-f0-9]{32}\.(?:jpg|png|webp))$#', 'serveUpload'],
+
+    ['POST',   '#^/api/orders$#',                 'createOrderEndpoint'],
+    ['GET',    '#^/api/orders/(\d+)$#',           'getOrder'],
+
+    ['POST',   '#^/api/auth/register$#',          'register'],
+    ['POST',   '#^/api/auth/login$#',             'login'],
+    ['POST',   '#^/api/auth/logout$#',            'logout'],
+    ['GET',    '#^/api/auth/me$#',                'me'],
 ];
 
 $method = $_SERVER['REQUEST_METHOD'];

@@ -152,6 +152,8 @@ function findListingById(int $id): ?array
         // the order is visible only to its buyer and the seller
         'orderId'  => $order !== null && in_array($userId, [(int) $order['buyer_id'], (int) $row['seller_id']], true)
                         ? (int) $order['id'] : null,
+        // the seller may still edit / delete it (the same rule the PUT/DELETE endpoints check)
+        'canEdit'  => $userId === (int) $row['seller_id'] && listingEditBlocker($row) === null,
     ];
 
     return $listing;
@@ -256,4 +258,141 @@ function formatListing(array $row): array
             'username' => $row['seller_username'],
         ],
     ];
+}
+
+// =====================================================================
+// Creating, editing and deleting listings (by their seller)
+// =====================================================================
+
+const AUCTION_DURATIONS = [1, 3, 5, 7, 10];   // days the seller can choose
+
+/**
+ * Why this listing can no longer be changed, or null if it still can.
+ * Once someone has bid or bought, changing the item would be unfair to them.
+ * $row is a row from LISTING_SELECT (it has bid_count and the calculated status).
+ */
+function listingEditBlocker(array $row): ?string
+{
+    if ($row['listing_type'] === 'auction') {
+        if ((int) $row['bid_count'] > 0) {
+            return 'Aukciu, na ktorú už niekto prihodil, nemožno meniť ani odstrániť.';
+        }
+        if ($row['status'] === 'ended') {
+            return 'Aukcia už skončila.';
+        }
+    } elseif ($row['status'] === 'sold') {
+        return 'Predaný tovar nemožno meniť ani odstrániť.';
+    }
+    return null;
+}
+
+/** The same increment rule the demo data uses: bigger prices → bigger steps. */
+function minIncrementFor(float $price): float
+{
+    foreach ([[50, 1], [200, 2], [500, 5], [2000, 10], [10000, 25]] as [$limit, $step]) {
+        if ($price < $limit) {
+            return $step;
+        }
+    }
+    return 50;
+}
+
+/**
+ * Creates a listing (when $listingId is null) or updates it. Returns its id.
+ * $data is already validated (see validateListingInput in api/listings.php).
+ */
+function saveListing(?int $listingId, int $sellerId, array $data): int
+{
+    $pdo = db();
+    $pdo->beginTransaction();
+
+    try {
+        $isAuction = $data['type'] === 'auction';
+        $values = [
+            'category'    => $data['categoryId'],
+            'title'       => $data['title'],
+            'description' => $data['description'],
+            'condition'   => $data['condition'],
+            'location'    => $data['location'],
+            'image'       => $data['images'][0],          // the first image is the cover
+            'price'       => $isAuction ? $data['startingPrice'] : $data['price'],
+            'starting'    => $isAuction ? $data['startingPrice'] : null,
+            'increment'   => $isAuction ? minIncrementFor($data['startingPrice']) : null,
+        ];
+
+        if ($listingId === null) {
+            $values += ['seller' => $sellerId, 'type' => $data['type']];
+            $end = $isAuction ? 'NOW() + INTERVAL ' . (int) $data['durationDays'] . ' DAY' : 'NULL';
+            $pdo->prepare(
+                "INSERT INTO listings (seller_id, category_id, listing_type, title, description, item_condition, location,
+                                       image_url, price, starting_price, min_increment, start_time, end_time)
+                 VALUES (:seller, :category, :type, :title, :description, :condition, :location,
+                         :image, :price, :starting, :increment, NOW(), $end)"
+            )->execute($values);
+            $listingId = (int) $pdo->lastInsertId();
+        } else {
+            lockEditableListing($listingId, $sellerId);
+            // The type and the end time stay as they were.
+            $pdo->prepare(
+                'UPDATE listings SET category_id = :category, title = :title, description = :description,
+                        item_condition = :condition, location = :location, image_url = :image,
+                        price = :price, starting_price = :starting, min_increment = :increment
+                 WHERE id = :id'
+            )->execute($values + ['id' => $listingId]);
+            $pdo->prepare('DELETE FROM listing_images WHERE listing_id = :id')->execute(['id' => $listingId]);
+        }
+
+        $insertImage = $pdo->prepare('INSERT INTO listing_images (listing_id, image_url, sort_order) VALUES (:id, :url, :sort)');
+        foreach ($data['images'] as $sort => $url) {
+            $insertImage->execute(['id' => $listingId, 'url' => $url, 'sort' => $sort]);
+        }
+
+        $pdo->commit();
+        return $listingId;
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+}
+
+function deleteListing(int $listingId, int $sellerId): void
+{
+    $pdo = db();
+    $pdo->beginTransaction();
+    try {
+        lockEditableListing($listingId, $sellerId);
+        // listing_images and watchlist rows are removed automatically (ON DELETE CASCADE)
+        $pdo->prepare('DELETE FROM listings WHERE id = :id')->execute(['id' => $listingId]);
+        $pdo->commit();
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        throw $e;
+    }
+}
+
+/**
+ * Locks the listing row (so nobody can bid or buy at the same moment) and checks
+ * that it exists, belongs to this seller and may still be changed.
+ * Must be called inside a transaction.
+ */
+function lockEditableListing(int $listingId, int $sellerId): array
+{
+    $lock = db()->prepare('SELECT id FROM listings WHERE id = :id FOR UPDATE');
+    $lock->execute(['id' => $listingId]);
+    if (!$lock->fetch()) {
+        throw new ApiException('Ponuka neexistuje.', 404);
+    }
+
+    $stmt = db()->prepare(LISTING_SELECT . ' WHERE l.id = :id');
+    $stmt->execute(['id' => $listingId]);
+    $row = $stmt->fetch();
+
+    if ((int) $row['seller_id'] !== $sellerId) {
+        throw new ApiException('Túto ponuku môže meniť iba jej predávajúci.', 403);
+    }
+    $blocker = listingEditBlocker($row);
+    if ($blocker !== null) {
+        throw new ApiException($blocker, 409);
+    }
+    return $row;
 }
