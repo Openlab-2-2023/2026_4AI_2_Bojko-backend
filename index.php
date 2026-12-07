@@ -23,13 +23,14 @@ require __DIR__ . '/api/bids.php';
 require __DIR__ . '/api/orders.php';
 require __DIR__ . '/api/watchlist.php';
 require __DIR__ . '/api/uploads.php';
+require __DIR__ . '/api/docs.php';
 
 // A broken business rule (ApiException) → its message and status code.
 // Any other error (e.g. database down) → log the details, send a generic 500.
 // The real error message is never shown to the browser.
 set_exception_handler(function (Throwable $e) {
     if ($e instanceof ApiException) {
-        sendError($e->getMessage(), $e->status, $e->fields);   // expected rule violation
+        sendError($e->getMessage(), $e->status, $e->fields);  
     }
     error_log($e);
     sendError('Nastala chyba na serveri.', 500);
@@ -57,7 +58,7 @@ $routes = [
 
     ['POST',   '#^/api/uploads$#',                'uploadImage'],
     // only names like 3f9a…c1.jpg (32 hex characters) – no "../" possible
-    ['GET',    '#^/api/uploads/([a-f0-9]{32}\.(?:jpg|png|webp))$#', 'serveUpload'],
+   ['GET',    '#^/api/uploads/([a-f0-9]{32}\.(?:jpg|png|webp))$#', 'serveUpload'],
 
     ['POST',   '#^/api/orders$#',                 'createOrderEndpoint'],
     ['GET',    '#^/api/orders/(\d+)$#',           'getOrder'],
@@ -68,8 +69,17 @@ $routes = [
     ['GET',    '#^/api/auth/me$#',                'me'],
 ];
 
+// Swagger UI (API documentation) – only on the development server, see api/docs.php
+if (docsEnabled()) {
+    $routes[] = ['GET', '#^/api/docs$#',              'showDocs'];
+    $routes[] = ['GET', '#^/api/docs/openapi\.yaml$#', 'showOpenApiSpec'];
+}
+
 $method = $_SERVER['REQUEST_METHOD'];
-$path   = rtrim(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH), '/');
+
+$url = $_SERVER['REQUEST_URI'];
+$path = parse_url($url, PHP_URL_PATH);
+$path = rtrim($path, '/');
 
 $pathExists = false;
 foreach ($routes as [$routeMethod, $pattern, $handler]) {

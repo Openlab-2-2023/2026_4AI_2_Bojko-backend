@@ -1,0 +1,529 @@
+openapi: 3.0.3
+info:
+  title: Sellio API
+  version: 1.0.0
+  description: |
+    REST API aukčného portálu **Sellio** (PHP + MySQL). Všetky odpovede sú vo formáte JSON.
+
+    **Ako testovať chránené endpointy:**
+    1. Otvorte `POST /auth/login` → *Try it out* → *Execute* (demo účet `jana_k` / `heslo123`).
+    2. Prehliadač si uloží session cookie `SELLIO_SESSION` a posiela ho pri ďalších požiadavkách,
+       takže všetky ďalšie volania sa vykonajú ako prihlásený používateľ.
+    3. `POST /auth/logout` vás odhlási.
+
+    **Formát chýb:** `{ "error": "Správa" }`, pri chybách vo formulári aj `"fields": { "nazovPola": "Správa" }`.
+
+    Kódy: 400 neplatný parameter · 401 neprihlásený · 403 nemáte oprávnenie · 404 neexistuje ·
+    405 nesprávna metóda · 409 v rozpore s pravidlom (napr. aukcia skončila) · 415 telo nie je JSON ·
+    422 neplatné údaje · 500 chyba servera
+servers:
+  - url: /api
+tags:
+  - name: Auth
+    description: Registrácia, prihlásenie a odhlásenie (PHP session)
+  - name: Ponuky
+    description: Prehliadanie, vyhľadávanie, vytváranie a úprava ponúk (aukcie aj "Kúpiť ihneď")
+  - name: Príhozy
+    description: Prihadzovanie na aukcie
+  - name: Objednávky
+    description: Kúpa za pevnú cenu a zaplatenie vyhranej aukcie (simulovaná platba)
+  - name: Sledovanie
+    description: Sledované ponuky
+  - name: Obrázky
+    description: Nahrávanie a zobrazovanie fotografií ponúk
+  - name: Ostatné
+
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: SELLIO_SESSION
+      description: Nastaví sa automaticky po úspešnom `POST /auth/login` alebo `POST /auth/register`.
+
+  parameters:
+    ListingId:
+      name: id
+      in: path
+      required: true
+      description: ID ponuky
+      schema: { type: integer, example: 1 }
+
+  responses:
+    Unauthorized:
+      description: Používateľ nie je prihlásený
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: Na túto akciu sa musíte prihlásiť. }
+    NotFound:
+      description: Neexistuje
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example: { error: Ponuka neexistuje. }
+    Forbidden:
+      description: Na túto akciu nemáte oprávnenie
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Conflict:
+      description: Akcia je v rozpore s pravidlami (aukcia skončila, už predané, …)
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ValidationError:
+      description: Neplatné údaje – správa pre každé chybné pole
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+          example:
+            error: Skontrolujte vyplnené údaje.
+            fields: { title: Názov musí mať 5–200 znakov. }
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string, example: Ponuka neexistuje. }
+        fields:
+          type: object
+          additionalProperties: { type: string }
+          description: Chyby jednotlivých polí formulára
+
+    User:
+      type: object
+      properties:
+        id: { type: integer, example: 4 }
+        username: { type: string, example: jana_k }
+        email: { type: string, example: jana.k@example.com }
+        fullName: { type: string, example: Jana Kováčová }
+        location: { type: string, example: 'Nitra, Slovensko' }
+        createdAt: { type: string, format: date-time }
+
+    Category:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        name: { type: string, example: Elektronika }
+        slug: { type: string, example: elektronika }
+        listingCount: { type: integer, example: 39 }
+
+    ItemCondition:
+      type: string
+      enum: [new, like_new, very_good, good, acceptable]
+      description: nový · ako nový · veľmi dobrý · dobrý · s vadami
+
+    Listing:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        type: { type: string, enum: [auction, fixed], description: 'auction = aukcia, fixed = Kúpiť ihneď' }
+        status:
+          type: string
+          enum: [upcoming, active, ended, sold]
+          description: Počíta server z času začiatku/konca a z objednávok (nie je uložený v databáze)
+        title: { type: string, example: 'Apple iPhone 15 128 GB, čierny, odomknutý' }
+        description: { type: string }
+        condition: { $ref: '#/components/schemas/ItemCondition' }
+        location: { type: string, nullable: true, example: 'Bratislava, Slovensko' }
+        imageUrl: { type: string, nullable: true }
+        price: { type: number, description: Pevná cena alebo aktuálna cena aukcie, example: 420 }
+        startingPrice: { type: number, nullable: true, description: Iba aukcie, example: 300 }
+        minIncrement: { type: number, nullable: true, description: Iba aukcie – minimálny krok príhozu, example: 5 }
+        nextMinimumBid: { type: number, nullable: true, description: Najnižší povolený ďalší príhoz (počíta server), example: 425 }
+        startTime: { type: string, format: date-time }
+        endTime: { type: string, format: date-time, nullable: true, description: Iba aukcie }
+        bidCount: { type: integer, example: 4 }
+        watcherCount: { type: integer, example: 2 }
+        category:
+          type: object
+          properties:
+            id: { type: integer }
+            name: { type: string }
+            slug: { type: string }
+        seller:
+          type: object
+          properties:
+            id: { type: integer }
+            username: { type: string, example: tech_market }
+
+    Bid:
+      type: object
+      properties:
+        id: { type: integer }
+        amount: { type: number, example: 420 }
+        bidder: { type: string, example: peter_n }
+        createdAt: { type: string, format: date-time }
+
+    ListingDetail:
+      allOf:
+        - $ref: '#/components/schemas/Listing'
+        - type: object
+          properties:
+            images: { type: array, items: { type: string } }
+            bids: { type: array, items: { $ref: '#/components/schemas/Bid' }, description: 'História príhozov, od najvyššieho' }
+            seller:
+              type: object
+              properties:
+                id: { type: integer }
+                username: { type: string }
+                rating: { type: number, nullable: true, example: 4.7 }
+                reviewCount: { type: integer, example: 3 }
+            paid: { type: boolean, description: Tovar je už kúpený / aukcia zaplatená }
+            viewer:
+              type: object
+              description: Údaje iba pre prihláseného návštevníka (zo session)
+              properties:
+                watching: { type: boolean }
+                orderId: { type: integer, nullable: true, description: Iba pre kupujúceho a predávajúceho }
+                canEdit: { type: boolean, description: Predávajúci môže ponuku ešte upraviť / odstrániť }
+
+    ListingPage:
+      type: object
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/Listing' } }
+        total: { type: integer, example: 265 }
+        page: { type: integer, example: 1 }
+        limit: { type: integer, example: 24 }
+        totalPages: { type: integer, example: 12 }
+
+    ListingInput:
+      type: object
+      required: [type, title, description, categoryId, condition, location, images]
+      description: |
+        Pri **aukcii** pošlite `startingPrice` a `durationDays`, pri **Kúpiť ihneď** pošlite `price`.
+        Pri úprave sa `type` a `durationDays` ignorujú (typ ani koniec aukcie sa nedajú zmeniť).
+      properties:
+        type: { type: string, enum: [auction, fixed], example: auction }
+        title: { type: string, minLength: 5, maxLength: 200, example: Akustická gitara Yamaha F310 }
+        description: { type: string, minLength: 20, maxLength: 5000, example: 'Gitara v dobrom stave, nové struny, malý škrabanec.' }
+        categoryId: { type: integer, example: 13 }
+        condition: { $ref: '#/components/schemas/ItemCondition' }
+        location: { type: string, example: 'Nitra, Slovensko' }
+        images:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items: { type: string }
+          description: 'Adresy z `POST /uploads` (alebo existujúce obrázky upravovanej ponuky). Prvý je hlavný.'
+          example: ['/api/uploads/0123456789abcdef0123456789abcdef.jpg']
+        price: { type: number, minimum: 0.5, maximum: 1000000, description: Iba "fixed" }
+        startingPrice: { type: number, minimum: 1, maximum: 1000000, description: Iba "auction", example: 85 }
+        durationDays: { type: integer, enum: [1, 3, 5, 7, 10], description: Iba "auction", example: 3 }
+
+    Order:
+      type: object
+      properties:
+        id: { type: integer, example: 33 }
+        status: { type: string, enum: [pending, paid] }
+        amount: { type: number, example: 69 }
+        createdAt: { type: string, format: date-time }
+        paidAt: { type: string, format: date-time, nullable: true }
+        listing:
+          type: object
+          properties:
+            id: { type: integer }
+            title: { type: string }
+            imageUrl: { type: string, nullable: true }
+            type: { type: string, enum: [auction, fixed] }
+        buyer: { type: object, properties: { id: { type: integer }, username: { type: string } } }
+        seller: { type: object, properties: { id: { type: integer }, username: { type: string } } }
+
+paths:
+  # ================================================================ Auth
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Registrácia nového účtu (a automatické prihlásenie)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, email, password, fullName, location]
+              properties:
+                username: { type: string, pattern: '^[a-zA-Z0-9_]{3,30}$', example: novy_pouzivatel }
+                email: { type: string, format: email, example: novy@example.com }
+                password: { type: string, minLength: 8, maxLength: 72, example: heslo1234 }
+                fullName: { type: string, example: Nový Používateľ }
+                location: { type: string, example: 'Trnava, Slovensko' }
+      responses:
+        '201': { description: Účet vytvorený, používateľ je prihlásený, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        '409': { description: Meno alebo e-mail je už obsadené, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Prihlásenie (používateľské meno alebo e-mail + heslo)
+      description: Pri úspechu server nastaví session cookie `SELLIO_SESSION`. Všetky demo účty majú heslo `heslo123`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [login, password]
+              properties:
+                login: { type: string, example: jana_k }
+                password: { type: string, example: heslo123 }
+      responses:
+        '200': { description: Prihlásený používateľ, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } }
+        '401':
+          description: Nesprávne meno alebo heslo (rovnaká správa pre neexistujúce meno aj zlé heslo)
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Odhlásenie (zruší session)
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, example: {} }
+      responses:
+        '200': { description: Odhlásený, content: { application/json: { schema: { type: object, properties: { loggedOut: { type: boolean } } } } } }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Aktuálne prihlásený používateľ (alebo null)
+      responses:
+        '200':
+          description: Používateľ, alebo `null` ak nikto nie je prihlásený
+          content: { application/json: { schema: { $ref: '#/components/schemas/User' } } }
+
+  # ================================================================ Listings
+  /listings:
+    get:
+      tags: [Ponuky]
+      summary: Zoznam ponúk – vyhľadávanie, filtre, zoradenie, stránkovanie
+      parameters:
+        - { name: q, in: query, description: 'Hľadaný text (názov, popis, kategória)', schema: { type: string }, example: iphone }
+        - { name: category, in: query, description: Slug kategórie, schema: { type: string }, example: elektronika }
+        - { name: type, in: query, schema: { type: string, enum: [auction, fixed] } }
+        - name: status
+          in: query
+          description: 'current = prebiehajúce + ešte nezačaté, all = všetky'
+          schema: { type: string, enum: [current, active, upcoming, ended, sold, all], default: current }
+        - { name: minPrice, in: query, schema: { type: number, minimum: 0 } }
+        - { name: maxPrice, in: query, schema: { type: number, minimum: 0 } }
+        - name: condition
+          in: query
+          description: 'Stavy tovaru oddelené čiarkou, napr. `new,like_new`'
+          schema: { type: string }
+        - { name: sort, in: query, schema: { type: string, enum: [newest, ending_soon, price_asc, price_desc, most_bids], default: newest } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 24 } }
+      responses:
+        '200': { description: Jedna stránka výsledkov, content: { application/json: { schema: { $ref: '#/components/schemas/ListingPage' } } } }
+        '400': { description: Neplatný parameter, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    post:
+      tags: [Ponuky]
+      summary: Vytvoriť novú ponuku (predávajúci = prihlásený používateľ)
+      description: Obrázky najprv nahrajte cez `POST /uploads` a ich adresy pošlite v `images`.
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ListingInput' } } }
+      responses:
+        '201': { description: Vytvorená ponuka, content: { application/json: { schema: { $ref: '#/components/schemas/ListingDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /listings/{id}:
+    parameters: [{ $ref: '#/components/parameters/ListingId' }]
+    get:
+      tags: [Ponuky]
+      summary: Detail ponuky (galéria, história príhozov, hodnotenie predajcu)
+      responses:
+        '200': { description: Detail ponuky, content: { application/json: { schema: { $ref: '#/components/schemas/ListingDetail' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Ponuky]
+      summary: Upraviť ponuku (iba predávajúci, iba pred prvým príhozom / predajom)
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/ListingInput' } } }
+      responses:
+        '200': { description: Upravená ponuka, content: { application/json: { schema: { $ref: '#/components/schemas/ListingDetail' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Ponuky]
+      summary: Odstrániť ponuku (iba predávajúci, iba pred prvým príhozom / predajom)
+      security: [{ session: [] }]
+      responses:
+        '200': { description: Odstránená, content: { application/json: { schema: { type: object, properties: { deleted: { type: boolean } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /categories:
+    get:
+      tags: [Ponuky]
+      summary: Zoznam kategórií s počtom ponúk
+      responses:
+        '200': { description: Kategórie, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Category' } } } } }
+
+  # ================================================================ Bids
+  /listings/{id}/bids:
+    parameters: [{ $ref: '#/components/parameters/ListingId' }]
+    post:
+      tags: [Príhozy]
+      summary: Prihodiť na aukciu
+      description: |
+        Pravidlá kontroluje server v transakcii (`SELECT … FOR UPDATE`):
+        aukcia musí prebiehať · nemôžete prihadzovať na vlastnú aukciu · nemôžete prehodiť sami seba ·
+        suma ≥ `nextMinimumBid` · suma ≤ 10× aktuálna cena (max. 1 000 000 €).
+        Príhoz v posledných 2 minútach predĺži aukciu (`extended: true`).
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { type: number, example: 425 }
+      responses:
+        '201':
+          description: Príhoz prijatý – vráti aktualizovanú ponuku
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  listing: { $ref: '#/components/schemas/ListingDetail' }
+                  extended: { type: boolean, description: Aukcia sa predĺžila (anti-sniping) }
+        '400': { description: Ponuka nie je aukcia, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Vlastná aukcia, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'Aukcia nezačala / skončila, alebo už vediete', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422':
+          description: Suma je príliš nízka / vysoká alebo neplatná
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+              example: { error: Ponuka je príliš nízka., fields: { amount: 'Minimálna ponuka je 425,00 €.' } }
+
+  # ================================================================ Watchlist
+  /listings/{id}/watch:
+    parameters: [{ $ref: '#/components/parameters/ListingId' }]
+    post:
+      tags: [Sledovanie]
+      summary: Sledovať ponuku
+      security: [{ session: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, example: {} }
+      responses:
+        '200': { description: Sledujete, content: { application/json: { schema: { type: object, properties: { watching: { type: boolean }, watcherCount: { type: integer } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Vlastnú ponuku nemožno sledovať, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Sledovanie]
+      summary: Prestať sledovať ponuku
+      security: [{ session: [] }]
+      responses:
+        '200': { description: Nesledujete, content: { application/json: { schema: { type: object, properties: { watching: { type: boolean }, watcherCount: { type: integer } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ================================================================ Orders
+  /orders:
+    post:
+      tags: [Objednávky]
+      summary: Kúpiť ihneď / zaplatiť vyhranú aukciu (simulovaná platba)
+      description: |
+        Posiela sa iba ID ponuky – kupujúci je zo session a cena z databázy.
+        Pevná cena: kúpi prvý záujemca. Aukcia: zaplatiť môže iba víťaz po skončení.
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [listingId]
+              properties:
+                listingId: { type: integer, example: 5 }
+      responses:
+        '201': { description: Objednávka vytvorená a zaplatená, content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: 'Vlastná ponuka, alebo nie ste víťaz aukcie', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: 'Už predané / zaplatené, alebo aukcia ešte neskončila', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /orders/{id}:
+    get:
+      tags: [Objednávky]
+      summary: Detail objednávky (iba kupujúci a predávajúci)
+      security: [{ session: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: Objednávka, content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ================================================================ Uploads
+  /uploads:
+    post:
+      tags: [Obrázky]
+      summary: Nahrať obrázok ponuky (JPG, PNG, WebP, max. 5 MB)
+      description: Typ súboru sa overuje podľa obsahu, nie podľa názvu. Súbor sa uloží pod náhodným menom.
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image: { type: string, format: binary }
+      responses:
+        '201': { description: Adresa nahraného obrázka, content: { application/json: { schema: { type: object, properties: { url: { type: string, example: '/api/uploads/0123456789abcdef0123456789abcdef.jpg' } } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { description: 'Chýba súbor, je príliš veľký alebo to nie je obrázok', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /uploads/{name}:
+    get:
+      tags: [Obrázky]
+      summary: Zobraziť nahraný obrázok
+      parameters:
+        - name: name
+          in: path
+          required: true
+          description: 32 hexadecimálnych znakov + prípona (napr. z odpovede `POST /uploads`)
+          schema: { type: string, pattern: '^[a-f0-9]{32}\.(jpg|png|webp)$' }
+      responses:
+        '200':
+          description: Obrázok
+          content:
+            image/jpeg: { schema: { type: string, format: binary } }
+            image/png: { schema: { type: string, format: binary } }
+            image/webp: { schema: { type: string, format: binary } }
+        '404': { description: Obrázok neexistuje }
+
+  # ================================================================ Other
+  /health:
+    get:
+      tags: [Ostatné]
+      summary: Kontrola, či API beží
+      responses:
+        '200': { description: API beží, content: { application/json: { schema: { type: object, properties: { status: { type: string, example: ok } } } } } }
