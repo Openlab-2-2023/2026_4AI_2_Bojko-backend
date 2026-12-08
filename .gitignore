@@ -1,1 +1,5 @@
+# Local database credentials (copy config/config.example.php to config/config.php)
 config/config.php
+
+# Images uploaded by users (created at runtime)
+uploads/
