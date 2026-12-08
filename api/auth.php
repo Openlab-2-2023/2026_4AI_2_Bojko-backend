@@ -83,6 +83,9 @@ function login(): never
     if ($user === null || !password_verify($password, $user['password_hash'])) {
         sendError('Nesprávne meno alebo heslo.', 401);
     }
+    if ($user['blocked_at'] !== null) {
+        sendError('Váš účet bol zablokovaný administrátorom.', 403);
+    }
 
     startUserSession((int) $user['id']);
     sendJson(formatUser($user));
@@ -103,8 +106,9 @@ function me(): never
     $userId = currentUserId();
     $user = $userId === null ? null : findUserById($userId);
 
-    if ($userId !== null && $user === null) {
-        endUserSession();   // the account no longer exists
+    if ($userId !== null && ($user === null || $user['blocked_at'] !== null)) {
+        endUserSession();   // the account no longer exists or was blocked
+        $user = null;
     }
     sendJson($user === null ? null : formatUser($user));
 }

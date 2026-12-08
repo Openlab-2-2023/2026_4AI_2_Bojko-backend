@@ -30,31 +30,42 @@ function myWatchlistEndpoint(): never
 // Body: { fullName, email, location }  – the username can't be changed.
 function updateProfileEndpoint(): never
 {
-    $userId   = requireLogin();
-    $body     = readJsonBody();
-    $fullName = bodyString($body, 'fullName');
-    $email    = mb_strtolower(bodyString($body, 'email'));
-    $location = bodyString($body, 'location');
+    $userId = requireLogin();
+    $data   = validateProfileInput(readJsonBody(), $userId);
 
-    // The same rules as registration (api/auth.php).
+    updateProfile($userId, $data['fullName'], $data['email'], $data['location']);
+    sendJson(formatUser(findUserById($userId)));
+}
+
+/**
+ * Checks name, e-mail and location – the same rules as registration (api/auth.php).
+ * Also used by the admin when editing someone else's account (api/admin.php).
+ * $userId is the account being edited, so its own e-mail doesn't count as "taken".
+ */
+function validateProfileInput(array $body, int $userId): array
+{
+    $data = [
+        'fullName' => bodyString($body, 'fullName'),
+        'email'    => mb_strtolower(bodyString($body, 'email')),
+        'location' => bodyString($body, 'location'),
+    ];
+
     $errors = [];
-    if (mb_strlen($fullName) < 2 || mb_strlen($fullName) > 100) {
+    if (mb_strlen($data['fullName']) < 2 || mb_strlen($data['fullName']) > 100) {
         $errors['fullName'] = 'Zadajte meno a priezvisko (2–100 znakov).';
     }
-    if (!filter_var($email, FILTER_VALIDATE_EMAIL) || mb_strlen($email) > 255) {
+    if (!filter_var($data['email'], FILTER_VALIDATE_EMAIL) || mb_strlen($data['email']) > 255) {
         $errors['email'] = 'Zadajte platnú e-mailovú adresu.';
-    } elseif (isEmailTakenByOther($email, $userId)) {
+    } elseif (isEmailTakenByOther($data['email'], $userId)) {
         $errors['email'] = 'Účet s týmto e-mailom už existuje.';
     }
-    if (mb_strlen($location) < 2 || mb_strlen($location) > 100) {
+    if (mb_strlen($data['location']) < 2 || mb_strlen($data['location']) > 100) {
         $errors['location'] = 'Zadajte lokalitu (2–100 znakov).';
     }
     if ($errors) {
         sendError('Skontrolujte vyplnené údaje.', 422, $errors);
     }
-
-    updateProfile($userId, $fullName, $email, $location);
-    sendJson(formatUser(findUserById($userId)));
+    return $data;
 }
 
 // PUT /api/account/password

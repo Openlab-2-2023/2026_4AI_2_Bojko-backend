@@ -8,17 +8,35 @@ function currentUserId(): ?int
     return isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : null;
 }
 
-// Returns the logged-in user's id, or stops the request with 401.
+// Returns the logged-in user's id, or stops the request with 401 / 403.
 function requireLogin(): int
 {
     $userId = currentUserId();
     if ($userId === null) {
         sendError('Na túto akciu sa musíte prihlásiť.', 401);
     }
+    $user = findUserById($userId);
     // The account may have been deleted (e.g. after re-importing seed.sql).
-    if (findUserById($userId) === null) {
+    if ($user === null) {
         endUserSession();
         sendError('Vaše prihlásenie vypršalo. Prihláste sa znova.', 401);
+    }
+    // An admin may block the account while the user is logged in:
+    // the very next request logs them out.
+    if ($user['blocked_at'] !== null) {
+        endUserSession();
+        sendError('Váš účet bol zablokovaný administrátorom.', 403);
+    }
+    return $userId;
+}
+
+// Like requireLogin(), but only for administrators (403 for everyone else).
+// The role is read from the database on every request, never from the browser.
+function requireAdmin(): int
+{
+    $userId = requireLogin();
+    if (findUserById($userId)['role'] !== 'admin') {
+        sendError('Táto časť je iba pre administrátorov.', 403);
     }
     return $userId;
 }

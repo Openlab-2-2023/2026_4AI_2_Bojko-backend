@@ -29,6 +29,9 @@ function createOrder(int $listingId, int $buyerId): int
         if ((int) $listing['seller_id'] === $buyerId) {
             throw new ApiException('Nemôžete kúpiť vlastnú ponuku.', 403);
         }
+        if (isUserBlocked((int) $listing['seller_id'])) {
+            throw new ApiException('Predávajúci je zablokovaný, ponuka nie je dostupná.', 409);
+        }
         if (findOrderByListing($listingId) !== null) {
             throw new ApiException(
                 $listing['listing_type'] === 'fixed' ? 'Tento tovar je už predaný.' : 'Táto aukcia je už zaplatená.',

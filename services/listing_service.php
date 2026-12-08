@@ -11,6 +11,7 @@ const LISTING_SELECT = "
         c.name     AS category_name,
         c.slug     AS category_slug,
         u.username AS seller_username,
+        u.blocked_at AS seller_blocked_at,
         (SELECT COUNT(*) FROM bids b      WHERE b.listing_id = l.id) AS bid_count,
         (SELECT COUNT(*) FROM watchlist w WHERE w.listing_id = l.id) AS watcher_count,
         CASE
@@ -49,6 +50,9 @@ function findListings(array $filters): array
 {
     $where  = [];
     $params = [];
+
+    // Listings of blocked sellers are hidden from search.
+    $where[] = 'seller_blocked_at IS NULL';
 
     if ($filters['q'] !== '') {
         // Search in title, description and category name ("hodinky" finds watches,

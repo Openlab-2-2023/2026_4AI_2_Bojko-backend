@@ -23,6 +23,8 @@ tags:
     description: Registrácia, prihlásenie a odhlásenie (PHP session)
   - name: Môj účet
     description: Údaje prihláseného používateľa – profil, heslo, príhozy, ponuky, nákupy, sledované
+  - name: Administrácia
+    description: 'Iba pre rolu admin (demo účet `admin` / `heslo123`) – ostatní dostanú 403'
   - name: Ponuky
     description: Prehliadanie, vyhľadávanie, vytváranie a úprava ponúk (aukcie aj "Kúpiť ihneď")
   - name: Príhozy
@@ -94,6 +96,16 @@ components:
           additionalProperties: { type: string }
           description: Chyby jednotlivých polí formulára
 
+    AdminUser:
+      allOf:
+        - $ref: '#/components/schemas/User'
+        - type: object
+          properties:
+            blockedAt: { type: string, format: date-time, nullable: true, description: 'null = aktívny účet' }
+            listingCount: { type: integer }
+            bidCount: { type: integer }
+            orderCount: { type: integer }
+
     User:
       type: object
       properties:
@@ -102,6 +114,7 @@ components:
         email: { type: string, example: jana.k@example.com }
         fullName: { type: string, example: Jana Kováčová }
         location: { type: string, example: 'Nitra, Slovensko' }
+        role: { type: string, enum: [user, admin] }
         createdAt: { type: string, format: date-time }
 
     Category:
@@ -277,6 +290,9 @@ paths:
         '401':
           description: Nesprávne meno alebo heslo (rovnaká správa pre neexistujúce meno aj zlé heslo)
           content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '403':
+          description: Účet je zablokovaný administrátorom
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
 
   /auth/logout:
     post:
@@ -407,6 +423,124 @@ paths:
       responses:
         '200': { description: Sledované ponuky, naposledy pridané najprv, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Listing' } } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ================================================================ Administration
+  /admin/users:
+    get:
+      tags: [Administrácia]
+      summary: Zoznam používateľov s počtom ponúk, príhozov a nákupov
+      security: [{ session: [] }]
+      parameters:
+        - { name: q, in: query, description: 'Hľadá v mene, používateľskom mene a e-maile', schema: { type: string }, example: jana }
+      responses:
+        '200': { description: Používatelia, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/AdminUser' } } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /admin/users/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, example: 4 } }
+    get:
+      tags: [Administrácia]
+      summary: Detail používateľa – účet, jeho ponuky, príhozy a nákupy
+      security: [{ session: [] }]
+      responses:
+        '200':
+          description: Detail
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/AdminUser' }
+                  listings: { type: array, items: { $ref: '#/components/schemas/Listing' } }
+                  bids: { type: array, items: { $ref: '#/components/schemas/Listing' } }
+                  orders: { type: array, items: { $ref: '#/components/schemas/Order' } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Administrácia]
+      summary: Upraviť meno, e-mail a lokalitu používateľa (heslo administrátor nemení)
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fullName, email, location]
+              properties:
+                fullName: { type: string, example: Jana Kováčová }
+                email: { type: string, format: email, example: jana.k@example.com }
+                location: { type: string, example: 'Nitra, Slovensko' }
+      responses:
+        '200': { description: Upravený používateľ, content: { application/json: { schema: { $ref: '#/components/schemas/AdminUser' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /admin/users/{id}/block:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer, example: 4 } }
+    post:
+      tags: [Administrácia]
+      summary: Zablokovať účet (nemôže sa prihlásiť, jeho ponuky sa skryjú)
+      description: Administrátor nemôže zablokovať sám seba ani iného administrátora (409).
+      security: [{ session: [] }]
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, example: {} }
+      responses:
+        '200': { description: Zablokovaný používateľ, content: { application/json: { schema: { $ref: '#/components/schemas/AdminUser' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+    delete:
+      tags: [Administrácia]
+      summary: Odblokovať účet
+      security: [{ session: [] }]
+      responses:
+        '200': { description: Odblokovaný používateľ, content: { application/json: { schema: { $ref: '#/components/schemas/AdminUser' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /admin/listings/{id}:
+    delete:
+      tags: [Administrácia]
+      summary: Odstrániť ľubovoľnú ponuku (aj s príhozmi) – okrem predaných
+      security: [{ session: [] }]
+      parameters: [{ $ref: '#/components/parameters/ListingId' }]
+      responses:
+        '200': { description: Odstránená, content: { application/json: { schema: { type: object, properties: { deleted: { type: boolean } } } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Ponuka je predaná (existuje objednávka), content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /admin/auctions/ended:
+    get:
+      tags: [Administrácia]
+      summary: Prehľad ukončených aukcií – víťaz, konečná cena, platba
+      security: [{ session: [] }]
+      parameters:
+        - { name: state, in: query, schema: { type: string, enum: [all, paid, unpaid, nobids], default: all } }
+      responses:
+        '200':
+          description: Ukončené aukcie, najnovšie najprv
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  allOf:
+                    - $ref: '#/components/schemas/Listing'
+                    - type: object
+                      properties:
+                        winner: { type: string, nullable: true }
+                        orderId: { type: integer, nullable: true }
+                        result: { type: string, enum: [paid, unpaid, nobids] }
+        '400': { description: Neplatný filter, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
 
   # ================================================================ Listings
   /listings:

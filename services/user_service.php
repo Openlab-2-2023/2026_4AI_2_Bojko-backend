@@ -52,6 +52,13 @@ function createUser(string $username, string $email, string $password, string $f
     return (int) db()->lastInsertId();
 }
 
+function isUserBlocked(int $userId): bool
+{
+    $stmt = db()->prepare('SELECT blocked_at IS NOT NULL FROM users WHERE id = :id');
+    $stmt->execute(['id' => $userId]);
+    return (bool) $stmt->fetchColumn();
+}
+
 // The user as sent to Angular. The password hash is never included.
 function formatUser(array $row): array
 {
@@ -61,6 +68,7 @@ function formatUser(array $row): array
         'email'     => $row['email'],
         'fullName'  => $row['full_name'],
         'location'  => $row['location'],
+        'role'      => $row['role'],            // 'user' or 'admin' – Angular shows the admin menu
         'createdAt' => toIsoDate($row['created_at']),
     ];
 }

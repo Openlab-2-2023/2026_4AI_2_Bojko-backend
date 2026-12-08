@@ -41,6 +41,9 @@ function placeBid(int $listingId, int $bidderId, float $amount): array
         if ((int) $listing['seller_id'] === $bidderId) {
             throw new ApiException('Na vlastnú aukciu nemôžete prihadzovať.', 403);
         }
+        if (isUserBlocked((int) $listing['seller_id'])) {
+            throw new ApiException('Predávajúci je zablokovaný, ponuka nie je dostupná.', 409);
+        }
         if ($listing['not_started']) {
             throw new ApiException('Aukcia sa ešte nezačala.', 409);
         }
