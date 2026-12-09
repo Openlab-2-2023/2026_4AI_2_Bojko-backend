@@ -33,6 +33,8 @@ tags:
     description: Kúpa za pevnú cenu a zaplatenie vyhranej aukcie (simulovaná platba)
   - name: Sledovanie
     description: Sledované ponuky
+  - name: Hodnotenia
+    description: Hodnotenie predávajúceho po zaplatenom nákupe a verejný profil predávajúceho
   - name: Obrázky
     description: Nahrávanie a zobrazovanie fotografií ponúk
   - name: Ostatné
@@ -228,6 +230,28 @@ components:
         startingPrice: { type: number, minimum: 1, maximum: 1000000, description: Iba "auction", example: 85 }
         durationDays: { type: integer, enum: [1, 3, 5, 7, 10], description: Iba "auction", example: 3 }
 
+    Review:
+      type: object
+      properties:
+        id: { type: integer, example: 1 }
+        rating: { type: integer, minimum: 1, maximum: 5, example: 5 }
+        comment: { type: string, nullable: true, example: 'Notebook presne podľa popisu, rýchle odoslanie.' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time, nullable: true, description: Kedy autor hodnotenie upravil }
+        editable: { type: boolean, description: Ešte v lehote 30 dní na úpravu }
+        reviewer: { type: object, properties: { id: { type: integer }, username: { type: string, example: peter_n } } }
+        listing: { type: object, properties: { id: { type: integer }, title: { type: string } }, description: Tovar, ktorého sa hodnotenie týka }
+
+    RatingSummary:
+      type: object
+      properties:
+        average: { type: number, nullable: true, example: 4.7 }
+        count: { type: integer, example: 3 }
+        distribution:
+          type: object
+          description: Počet hodnotení s 5, 4, 3, 2 a 1 hviezdičkou
+          example: { '5': 2, '4': 1, '3': 0, '2': 0, '1': 0 }
+
     Order:
       type: object
       properties:
@@ -245,6 +269,7 @@ components:
             type: { type: string, enum: [auction, fixed] }
         buyer: { type: object, properties: { id: { type: integer }, username: { type: string } } }
         seller: { type: object, properties: { id: { type: integer }, username: { type: string } } }
+        review: { allOf: [{ $ref: '#/components/schemas/Review' }], nullable: true, description: 'Hodnotenie kupujúceho (null = zatiaľ neohodnotené)' }
 
 paths:
   # ================================================================ Auth
@@ -723,6 +748,115 @@ paths:
       responses:
         '200': { description: Objednávka, content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } } }
         '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ================================================================ Reviews
+  /users/{username}:
+    get:
+      tags: [Hodnotenia]
+      summary: Verejný profil predávajúceho (bez e-mailu a mena)
+      parameters:
+        - { name: username, in: path, required: true, schema: { type: string, example: tech_market } }
+      responses:
+        '200':
+          description: Profil
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { type: object, properties: { id: { type: integer }, username: { type: string }, location: { type: string }, createdAt: { type: string, format: date-time } } }
+                  rating: { $ref: '#/components/schemas/RatingSummary' }
+                  soldCount: { type: integer }
+                  listings: { type: array, items: { $ref: '#/components/schemas/Listing' }, description: Aktívne ponuky }
+                  reviews: { type: array, items: { $ref: '#/components/schemas/Review' } }
+        '404': { description: 'Neexistuje alebo je zablokovaný', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /users/{username}/reviews:
+    get:
+      tags: [Hodnotenia]
+      summary: Hodnotenia predávajúceho zo všetkých jeho ponúk (detail ponuky zobrazuje 5 najnovších)
+      parameters:
+        - { name: username, in: path, required: true, schema: { type: string, example: tech_market } }
+        - { name: limit, in: query, description: '0 = všetky', schema: { type: integer, minimum: 0, maximum: 100, default: 0 }, example: 5 }
+      responses:
+        '200':
+          description: Súhrn a hodnotenia, od najnovšieho
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rating: { $ref: '#/components/schemas/RatingSummary' }
+                  reviews: { type: array, items: { $ref: '#/components/schemas/Review' } }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /reviews:
+    post:
+      tags: [Hodnotenia]
+      summary: Ohodnotiť predávajúceho (iba kupujúci, po zaplatení, raz za nákup)
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [listingId, rating]
+              properties:
+                listingId: { type: integer, example: 14 }
+                rating: { type: integer, minimum: 1, maximum: 5, example: 5 }
+                comment: { type: string, maxLength: 1000, example: 'Rýchle odoslanie, odporúčam.' }
+      responses:
+        '201': { description: Hodnotenie vytvorené, content: { application/json: { schema: { $ref: '#/components/schemas/Review' } } } }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { description: Nie ste kupujúci tohto tovaru, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '409': { description: 'Už ohodnotené, alebo ešte nezaplatené', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /reviews/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    put:
+      tags: [Hodnotenia]
+      summary: Upraviť svoje hodnotenie (do 30 dní)
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rating]
+              properties:
+                rating: { type: integer, minimum: 1, maximum: 5, example: 4 }
+                comment: { type: string, maxLength: 1000 }
+      responses:
+        '200': { description: Upravené, content: { application/json: { schema: { $ref: '#/components/schemas/Review' } } } }
+        '403': { description: Nie je to vaše hodnotenie, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Uplynulo 30 dní, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Hodnotenia]
+      summary: Odstrániť svoje hodnotenie (do 30 dní)
+      security: [{ session: [] }]
+      responses:
+        '200': { description: Odstránené, content: { application/json: { schema: { type: object, properties: { deleted: { type: boolean } } } } } }
+        '403': { description: Nie je to vaše hodnotenie, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: Uplynulo 30 dní, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+
+  /admin/reviews/{id}:
+    delete:
+      tags: [Administrácia]
+      summary: Odstrániť nevhodné hodnotenie
+      security: [{ session: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { description: Odstránené, content: { application/json: { schema: { type: object, properties: { deleted: { type: boolean } } } } } }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
 

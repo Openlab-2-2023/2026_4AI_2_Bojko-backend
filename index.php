@@ -18,6 +18,7 @@ require __DIR__ . '/services/order_service.php';
 require __DIR__ . '/services/upload_service.php';
 require __DIR__ . '/services/account_service.php';
 require __DIR__ . '/services/admin_service.php';
+require __DIR__ . '/services/review_service.php';
 require __DIR__ . '/api/listings.php';
 require __DIR__ . '/api/categories.php';
 require __DIR__ . '/api/auth.php';
@@ -28,6 +29,7 @@ require __DIR__ . '/api/uploads.php';
 require __DIR__ . '/api/docs.php';
 require __DIR__ . '/api/account.php';
 require __DIR__ . '/api/admin.php';
+require __DIR__ . '/api/reviews.php';
 
 // A broken business rule (ApiException) → its message and status code.
 // Any other error (e.g. database down) → log the details, send a generic 500.
@@ -88,6 +90,14 @@ $routes = [
     ['DELETE', '#^/api/admin/users/(\d+)/block$#',    'adminUnblockUser'],
     ['DELETE', '#^/api/admin/listings/(\d+)$#',       'adminDeleteListingEndpoint'],
     ['GET',    '#^/api/admin/auctions/ended$#',       'adminEndedAuctions'],
+    ['DELETE', '#^/api/admin/reviews/(\d+)$#',        'adminDeleteReviewEndpoint'],
+
+    // Reviews and the public seller profile (usernames: letters, digits, _)
+    ['GET',    '#^/api/users/([a-zA-Z0-9_]{3,30})$#',          'getSellerProfile'],
+    ['GET',    '#^/api/users/([a-zA-Z0-9_]{3,30})/reviews$#',  'getSellerReviews'],
+    ['POST',   '#^/api/reviews$#',                    'createReviewEndpoint'],
+    ['PUT',    '#^/api/reviews/(\d+)$#',              'updateReviewEndpoint'],
+    ['DELETE', '#^/api/reviews/(\d+)$#',              'deleteReviewEndpoint'],
 ];
 
 // Swagger UI (API documentation) – only on the development server, see api/docs.php

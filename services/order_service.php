@@ -108,5 +108,7 @@ function findOrderById(int $orderId): ?array
         ],
         'buyer'     => ['id' => (int) $row['buyer_id'], 'username' => $row['buyer_username']],
         'seller'    => ['id' => (int) $row['seller_id'], 'username' => $row['seller_username']],
+        // the buyer's review of the seller for this purchase (null = not reviewed yet)
+        'review'    => findReviewByListing((int) $row['listing_id']),
     ];
 }
